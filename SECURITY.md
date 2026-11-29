@@ -1,26 +1,88 @@
-# 凭据和本机数据
+# 安全与本机数据
 
-本工具涉及三类账户数据：Codex 已登录账号的额度、DeepSeek API Key 关联账户的余额，以及指定 OpenAI API Key ID 的模型用量。
+本文对应 Token Monitor v4.1.2，按 2026-11-29 检查的源码说明凭据处理、网络访问、更新机制和安全边界。它不是第三方安全认证，也不保证软件不存在漏洞。
 
-- Codex / ChatGPT Work 身份验证交由本机官方 Codex 处理。应用自身不直接读取或复制 Codex 登录令牌。
-- DeepSeek 密钥仅发送给固定的官方 HTTPS 余额接口，不跟随重定向。
-- 当前数据目录的 `deepseek.key` 使用 Windows DPAPI 按当前用户加密；默认目录是 `%LOCALAPPDATA%\TokenMonitor`，也可自选。它仍属于本机私密配置，即使已经加密也不应提交到 GitHub。
-- OpenAI 普通 API Key 仅用于固定官方 HTTPS `GET /v1/models` 登录验证；历史用量查询使用组织 Admin API Key 调用官方组织用量接口，不跟随重定向，不发送模型推理请求。
-- OpenAI API Key、Admin API Key 和目标 API Key ID 统一存储于当前数据目录的 `openai.key`，整份文件使用 Windows DPAPI 按当前用户加密。程序不会把这些凭据写入 `settings.json`；更换普通 Key 时会清除原有 Key ID 关联，需重新确认目标标识。
-- Admin API Key 具有组织管理权限，仅组织所有者可创建，请妥善保管。工具使用它读取用量，不执行组织管理写入。API Key ID 是手工指定的标识，工具不能从普通 Key 的秘密值推导二者对应关系。
-- 同目录的 `settings.json` 保存窗口位置、主题、尺寸、开关、刷新间隔和未确认的重置请求标识，不纳入版本控制。
-- v1.1.1 自动创建当前用户数据目录，正常运行无需管理员权限。程序文件和用户数据分离，安装位置不决定配置写入权限。
-- v1.1.2 支持自选空数据目录。先复制并校验配置和加密密钥，再保存路径选择；失败时仍使用原目录，迁移原件保留。
-- v2.0.0 的旧数据迁移和目录切换包括 `openai.key`，也遵循缺失文件才迁移、解密验证及保留原文件的规则。
-- 自选路径记录在当前用户的 `HKCU\Software\TokenMonitor\DataDirectory`；此项只记录目录路径，不存储 Key。不同 Windows 用户各自选择。
-- 升级时仅复制旧版 `data` 中缺失的有效设置和可由当前用户解密的密钥，保留旧文件，不覆盖已有新版配置。
-- 保存错误只显示操作名称、异常类别与错误代码，不显示密钥、原始异常消息或服务端响应。
-- 仓库和发布包不提供任何真实密钥或个人使用数据。
+## 账户数据与网络访问
 
-提交代码或反馈问题前，请检查差异内容。不要在 Issue、PR、截图、日志或示例配置中粘贴真实密钥。`.gitignore` 只能防止默认加入被忽略的文件，无法清除已经提交的历史内容。
+| 服务 | 数据来源与用途 | 凭据处理 |
+| --- | --- | --- |
+| ChatGPT / Codex | 启动本机 Codex `app-server --stdio`，读取额度与重置状态 | 身份验证交由 Codex 处理；Token Monitor 不直接读取或复制 Codex 登录令牌 |
+| DeepSeek API | 固定 HTTPS 接口 `https://api.deepseek.com/user/balance` | API Key 仅用于对应余额请求 |
+| DeepSeek Harness | 从当前用户默认 `.dsh/.credentials.yaml` 按需读取登录凭据，访问 `https://platform.deepseek.com/api/v0/users/get_user_summary` | 校验凭据类型、版本和 issuer；不另行保存 Harness 凭据，不支持自定义目录或非官方服务器 |
+| Kimi 订阅 | 使用 Windows UI Automation 读取本机 Kimi 进程窗口中的文本，解析订阅用量 | 不要求输入订阅账号密码；需要打开可读取的订阅页面 |
+| Kimi API | 固定 HTTPS 接口 `https://api.moonshot.cn/v1/users/me/balance` | API Key 仅用于对应余额请求 |
+| OpenAI API | 固定 `https://api.openai.com/v1/` 下的模型列表验证与组织用量接口 | 普通 Key 验证使用 `/models`；历史用量需 Admin API Key 和目标 API Key ID |
 
-如果密钥被错误上传，先到相应服务后台撤销或轮换密钥，再处理仓库中的暴露记录。仅在新提交里删除文件并不能使旧密钥失效。
+携带 DeepSeek、Kimi 和 OpenAI API 凭据的 HTTP 客户端禁用自动重定向，避免凭据随重定向发送到其他地址。相关查询不发起模型推理请求。OpenAI 统计范围由官方用量接口决定，普通 Key 验证成功不代表已取得组织用量读取权限。
 
-## Update checks
+Admin API Key 具有较高权限，应妥善保管。程序使用它读取用量，不执行组织管理写入。目标 API Key ID 由用户指定，程序无法从普通 Key 的秘密值推导其对应关系。
 
-From v2.1.0, the app anonymously requests this repository's latest stable GitHub Release at startup and every six hours after success (one-hour retry on failure). No API keys, settings or account usage are sent. GitHub receives standard request metadata such as the IP address and app version. Release links are constructed for this repository from validated numeric version tags; remote URLs are not executed. Downloads and installation remain manual.
+Kimi 订阅读取会枚举目标窗口的文本控件，再提取额度信息；它不是只读取单个字段的专用接口。当前实现不持久化或上传读取到的整段窗口文本。
+
+### 额度重置是需要确认的账户操作
+
+用户确认后，程序通过 Codex 调用 `account/rateLimitResetCredit/consume`，可能消耗账户可用的额度重置次数。程序先保存请求标识，再提交请求；结果不确定时保留并复用标识。因此，不能把整个程序描述为“只读、绝不改变账户状态”。常规额度查询与这项操作分开。
+
+## 本机存储与权限
+
+程序以 `asInvoker` 权限运行，不主动申请管理员权限。正常运行、保存密钥和默认路径安装无需管理员权限；自选位置仍须满足 Windows 文件权限要求。
+
+默认数据目录为 `%LOCALAPPDATA%\TokenMonitor`。自选目录路径保存在当前用户注册表 `HKCU\Software\TokenMonitor\DataDirectory`，该项不保存密钥。
+
+| 文件 | 内容与保护方式 |
+| --- | --- |
+| `deepseek.key` | DeepSeek API Key，Windows DPAPI `CurrentUser` 加密 |
+| `kimi.key` | Kimi API Key，Windows DPAPI `CurrentUser` 加密 |
+| `openai.key` | 普通 API Key、Admin API Key 和目标 Key ID，整份内容使用 DPAPI `CurrentUser` 加密 |
+| `settings.json` | 窗口位置、外观、开关、刷新间隔、提醒设置与未确认的额度重置请求标识；未加密 |
+| `history.json` | 额度、余额与用量历史；未加密，保存时清理超过 90 天的记录 |
+
+OpenAI 历史序列使用 Key ID 的 SHA-256 截断摘要区分来源；摘要不是加密，也不构成匿名性保证。ChatGPT 与 DeepSeek 历史按本机来源记录，切换账号可能影响同一条曲线。历史记录和截图可能暴露使用习惯，应作为私密数据处理。
+
+DPAPI 用于保护落盘凭据，不防御以同一 Windows 用户身份运行的恶意程序、已控制本机的攻击者或进程内存读取。请求期间凭据需要以明文存在于进程内存；清理部分字节缓冲区不等于保证所有字符串副本已擦除。即使已经加密，也不要公开 `.key` 文件。
+
+### 目录切换与旧数据迁移
+
+应用内切换数据目录要求目标为空，复制配置、DeepSeek/OpenAI/Kimi 密钥及历史文件并校验字节一致性后，才保存新路径。原目录保留，失败时可能留下目标目录中的部分副本。此过程不是对所有文件进行解密有效性验证，也不自动安全擦除旧目录。
+
+从程序旁旧版 `data` 目录进行兼容迁移时，只迁移目标缺失的 `settings.json`、`deepseek.key` 与 `openai.key`；验证配置格式及密钥可解密性，保留原文件。此旧版兼容路径不包含 Kimi 密钥或历史文件。
+
+自选目录支持网络路径。若选择网络共享、同步盘或他人可访问的目录，数据可能离开本机或产生额外副本；“默认本地存储”不等于所有配置下数据都只存在于本机。
+
+## 更新、安装与回退
+
+程序启动及成功检查后每 6 小时读取本仓库的 GitHub 正式 Release；检查失败通常在 1 小时后重试。更新检查不附带 API 密钥、配置或账户用量，GitHub 仍会收到 IP 地址、User-Agent 等请求元数据。
+
+- 检查接口固定为本仓库 `/releases/latest`，检查请求不跟随重定向；草稿、预发布及格式不合法的版本标签不会作为正常更新处理。
+- 发布页与安装包地址由固定仓库地址、校验后的版本号及预期文件名构造，不直接执行发布响应提供的任意 URL。
+- 安装包下载允许 HTTP 客户端自动重定向，以获取 GitHub 分发的文件；该下载客户端不携带服务 API 凭据。不能把“所有网络请求都禁止重定向”作为安全说明。
+- 自动更新要求 Release 提供有效 SHA-256 摘要，下载后核对摘要。缺少摘要时提示手动安装。下载包限制为 50 MiB。
+- 解压只提取根目录下唯一匹配的 `TokenMonitor.exe`、`TokenMonitor.exe.config` 和 `TokenMonitor.ico`；逐项限制大小并验证程序版本，不按任意 ZIP 条目路径写入文件。
+- 校验通过后，须用户确认退出并安装。更新助手校验待复制文件，先备份再替换；替换失败时尝试恢复。上一版文件与摘要保留用于用户确认后的回退。
+- 应用内更新只替换上述三个程序文件，保留配置和历史。程序目录中的 `updates` 与 `previous-version` 可能留下安装包、更新计划和备份，应受文件权限保护。
+
+SHA-256 能检测与预期摘要不一致的文件，但摘要与安装包来自同一发布渠道，不能防御仓库或发布账号同时被攻破。当前发布程序未做代码签名，不能将摘要核验描述为独立的发布者身份认证。更新计划及本机备份同样依赖安装目录的可信性与访问权限。
+
+## 日志、错误信息与本机进程
+
+凭据保存等存储错误使用操作名称、异常类别和错误代码提示，不主动显示密钥或服务端原始响应。Codex 标准错误被读取后丢弃，不写入应用日志。Kimi 查询失败显示通用提示或 HTTP 状态码。
+
+更新助手会将异常消息写入更新计划所在目录的 `update-error.txt` 并显示给用户；该消息可能包含本机路径。因此不能声称所有错误输出都经过相同的脱敏处理。反馈问题前应检查日志和截图。
+
+程序从本机 Codex 安装目录或 `PATH` 查找 `codex.exe` 并启动，目前不验证该可执行文件的数字签名。请使用可信 Codex 安装，并防止安装目录、`PATH` 中的目录或程序目录被不可信用户修改。此机制不是远程命令执行接口，但依赖本机可执行文件来源可信。
+
+## 检查与验证范围
+
+2026-11-29 对凭据存储、网络访问、进程启动、权限、更新和回退相关源码进行了人工检查，并对本地已有构建执行 `scripts/test.ps1`：79 项通过、0 项失败，未查询真实账户。这是综合离线自测数量，不是 79 项独立安全测试；对已有构建的测试也不等于证明 GitHub 发布包与源码完全一致。
+
+相关检查依据包括 `src/Providers.cs`、`Kimi.cs`、`DeepSeekHarness.cs`、`OpenAiStorage.cs`、`Models.cs`、`StorageLocation.cs`、`LocalStorage.cs`、`History.cs`、`Updates.cs`、`UpdateInstaller.cs`、`ResetRedemption.cs` 和 `app.manifest`。现有测试包含凭据处理、异常输入、更新地址构造、摘要不匹配拒绝与更新回退等场景。
+
+在本次检查范围内未发现明显的恶意植入或向无关第三方上传账户凭据的逻辑。本次未进行全面渗透测试、独立第三方审计、全量 Git 历史秘密扫描或发布二进制供应链认证，不应据此宣称“绝无后门或漏洞”。
+
+## 提交代码与反馈问题
+
+不要在提交、Issue、PR、截图或测试材料中包含真实密钥、Harness 凭据、个人用量或未脱敏的本机路径。优先使用模拟数据和最小复现步骤；测试脚本及 UI 展示模式不需要提供真实账号。
+
+`.gitignore` 可减少默认加入本地私密文件的风险，但无法阻止强制加入，也不会清除已经提交的历史内容。若凭据泄露，应先到服务方撤销或轮换凭据，再处理仓库历史及其他副本；仅删除当前版本中的文件不能使旧密钥失效。
+
+反馈安全问题时，不要在公开讨论中附带可用凭据或敏感账号数据。若涉及可利用漏洞或私密材料，应先确认与维护者可用的私密沟通渠道，再发送细节；本项目不在此承诺尚未建立的专用安全邮箱或响应时限。

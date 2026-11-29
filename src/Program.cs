@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -13,16 +13,16 @@ using System.Windows.Markup;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using System.Reflection;
-using Forms=System.Windows.Forms;
 
-[assembly: AssemblyVersion("4.1.1.0")]
-[assembly: AssemblyFileVersion("4.1.1.0")]
-[assembly: AssemblyInformationalVersion("4.1.1")]
+[assembly: AssemblyVersion("4.1.2.0")]
+[assembly: AssemblyFileVersion("4.1.2.0")]
+[assembly: AssemblyInformationalVersion("4.1.2")]
 
 namespace TokenMonitor {
     public sealed partial class MonitorApp : Application {
         public Preferences Prefs;
         public bool FirstRun;
+        public bool IsSmoke { get { return smoke; } }
         public bool MonitoringGpt {get{return Prefs.MonitorGpt??Prefs.Gpt;}}
         public bool MonitoringDeep {get{return Prefs.MonitorDeep??Prefs.Deep;}}
         public bool MonitoringOpenAi {get{return Prefs.MonitorOpenAi??Prefs.OpenAi;}}
@@ -49,7 +49,7 @@ namespace TokenMonitor {
         int gptFailures,deepFailures;
         DispatcherTimer timer;
         DispatcherTimer saveTimer;
-        Forms.NotifyIcon tray;
+        readonly TrayManager tray=new TrayManager();
         readonly AlertTracker alertTracker=new AlertTracker();
         readonly bool smoke;
         readonly string smokeFolder;
@@ -67,81 +67,39 @@ namespace TokenMonitor {
             Appearance.Apply(Prefs.Appearance);
             FontSizing.Apply(Prefs.FontSize);
             if(!smoke)SystemEvents.UserPreferenceChanged+=SystemAppearanceChanged;
-            Main=new MainView(this);MainWindow=Main;
-            if(!smoke&&!string.IsNullOrEmpty(LocalStorage.Notice))Main.Subtitle.Text="本机配置需要处理，请打开设置查看";
-            Gpt=new CompactView("ChatGPT",0,()=>RefreshGpt(true),()=>Main.GptSwitch.IsChecked=false);
-            Deep=new CompactView("DeepSeek",1,()=>RefreshDeep(true),()=>Main.DeepSwitch.IsChecked=false);
-            OpenAi=new CompactView("OpenAI API",2,()=>RefreshOpenAi(true),()=>Main.OpenAiSwitch.IsChecked=false);
-            KimiWindow=new CompactView("Kimi 订阅",3,()=>UpdateKUsage(),()=>SetKimiVisible(false,false));
-            KimiApiWindow=new CompactView("Kimi API",4,()=>UpdateKBalance(),()=>SetKimiVisible(false,true));
-            foreach(var floating in new[]{Gpt,Deep,OpenAi,KimiWindow,KimiApiWindow})floating.ConfigureMenu(this);
-            Gpt.SwitchDisplay=()=>SetOrbMode(true);KimiWindow.SwitchDisplay=()=>SetKimiOrbMode(true);
-            Orb=new OrbView(this);Orb.Place();Orb.LocationChanged+=(s,a)=>QueueSave();
-            KimiOrb=new OrbView(this,true);KimiOrb.Place();KimiOrb.LocationChanged+=(s,a)=>QueueSave();
-            ApplyFloatOpacity(Prefs.FloatOpacity);
-            KimiWindow.GeometryChanged+=QueueSave;KimiApiWindow.GeometryChanged+=QueueSave;
-            KimiWindow.LocationChanged+=(s,a)=>QueueSave();KimiApiWindow.LocationChanged+=(s,a)=>QueueSave();
-            OpenAi.RestoreSize(Prefs.OpenAiWidth,Prefs.OpenAiHeight,Prefs.OpenAiAutoHeight);
-            Gpt.RestoreSize(Prefs.GptWidth,Prefs.GptHeight,Prefs.GptAutoHeight);Deep.RestoreSize(Prefs.DeepWidth,Prefs.DeepHeight,Prefs.DeepAutoHeight);
-            Main.FitHeight();Gpt.FitHeight();Deep.FitHeight();OpenAi.FitHeight();
-            var area=SystemParameters.WorkArea;
-            Main.Place(Prefs.MainX,Prefs.MainY,area.Left+40,area.Top+65);
-            Gpt.Place(Prefs.GptX,Prefs.GptY,Math.Max(area.Left,area.Right-390),area.Top+30);
-            bool stack=area.Height>=Gpt.Height+Deep.Height+50;
-            Deep.Place(Prefs.DeepX,Prefs.DeepY,Math.Max(area.Left,area.Right-390-(stack?0:370)),stack?area.Top+Gpt.Height+35:area.Top+30);
-            OpenAi.Place(Prefs.OpenAiX,Prefs.OpenAiY,Math.Max(area.Left,area.Right-770),area.Top+30);
-            KimiWindow.Place(Prefs.KimiX,Prefs.KimiY,area.Right-250,area.Top+220);
-            KimiApiWindow.Place(Prefs.KimiApiX,Prefs.KimiApiY,area.Right-250,area.Top+340);
-            if(Prefs.KimiFloat){if(Prefs.KimiOrbMode)KimiOrb.Show();else KimiWindow.Show();}
-            if(Prefs.KimiApiFloat)KimiApiWindow.Show();
-            Main.Show();if(Prefs.Gpt){if(Prefs.OrbMode)Orb.Show();else Gpt.Show();}if(Prefs.Deep)Deep.Show();if(Prefs.OpenAi)OpenAi.Show();
+            WindowCoordinator.InitializeWindows(this,QueueSave);
             saveTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(400)};
             saveTimer.Tick+=(s,a)=>{saveTimer.Stop();Save();};
-            Main.LocationChanged+=(s,a)=>QueueSave();Gpt.LocationChanged+=(s,a)=>QueueSave();Deep.LocationChanged+=(s,a)=>QueueSave();
-            Gpt.GeometryChanged+=QueueSave;Deep.GeometryChanged+=QueueSave;
-            OpenAi.LocationChanged+=(s,a)=>QueueSave();OpenAi.GeometryChanged+=QueueSave;
-            if(!smoke)MakeTray();
+            if(!smoke)tray.Initialize(this,Dispatcher);
             StartUpdates();
             timer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(1)};
-            timer.Tick+=async(s,a)=>{
-                UpdateLabels();var now=DateTimeOffset.UtcNow;
-                if(now>=nextKimi)await RefreshKimi(); if(MonitoringGpt&&!gptBusy&&now>=nextGpt)await RefreshGpt(false);
-                if(MonitoringDeep&&!deepBusy&&now>=nextDeep)await RefreshDeep(false);
-                if(MonitoringOpenAi&&!openAiBusy&&now>=nextOpenAi)await RefreshOpenAi(false);
-            };
+            timer.Tick+=OnTimerTick;
             if(!smoke)timer.Start();
             Dispatcher.BeginInvoke(new Action(async()=>{
                 await RefreshAll(true);
                 if(smoke)await RunSmoke();
             }),DispatcherPriority.ApplicationIdle);
         }
+        async void OnTimerTick(object sender, EventArgs e) {
+            try {
+                UpdateLabels();
+                var now=DateTimeOffset.UtcNow;
+                var tasks=new List<Task>(4);
+                if(!kimiBusy&&now>=nextKimi)tasks.Add(RefreshKimi());
+                if(MonitoringGpt&&!gptBusy&&now>=nextGpt)tasks.Add(RefreshGpt(false));
+                if(MonitoringDeep&&!deepBusy&&now>=nextDeep)tasks.Add(RefreshDeep(false));
+                if(MonitoringOpenAi&&!openAiBusy&&now>=nextOpenAi)tasks.Add(RefreshOpenAi(false));
+                if(tasks.Count>0)await Task.WhenAll(tasks);
+            } catch {}
+        }
         void SystemAppearanceChanged(object sender,UserPreferenceChangedEventArgs e) {
             if(quitting||Prefs.Appearance!="system")return;
             Dispatcher.BeginInvoke(new Action(()=>{if(!quitting&&Prefs.Appearance=="system")Appearance.Apply("system");}));
         }
         internal void ApplyFloatOpacity(int percent) {
-            Prefs.FloatOpacity=Math.Max(0,Math.Min(100,percent));
-            foreach(var window in new[]{Gpt,Deep,OpenAi,KimiWindow,KimiApiWindow})
-                window.Opacity=0.45+0.55*Prefs.FloatOpacity/100.0;
-            if(Orb!=null)Orb.Opacity=0.45+0.55*Prefs.FloatOpacity/100.0;
-            if(KimiOrb!=null)KimiOrb.Opacity=0.45+0.55*Prefs.FloatOpacity/100.0;
-            QueueSave();
+            WindowCoordinator.ApplyFloatOpacity(this,percent);
         }
-        void QueueSave() {if(smoke||quitting||saveTimer==null)return;saveTimer.Stop();saveTimer.Start();}
-        void MakeTray() {
-            var menu=new Forms.ContextMenuStrip();
-            menu.Items.Add("打开控制面板",null,(s,e)=>Dispatcher.Invoke(new Action(ShowControl)));
-            menu.Items.Add("显示 / 隐藏 GPT",null,(s,e)=>Dispatcher.Invoke(new Action(()=>Main.GptSwitch.IsChecked=!Prefs.Gpt)));
-            menu.Items.Add("显示 / 隐藏 DeepSeek",null,(s,e)=>Dispatcher.Invoke(new Action(()=>Main.DeepSwitch.IsChecked=!Prefs.Deep)));
-            menu.Items.Add("显示 / 隐藏 Kimi 订阅",null,(s,e)=>Dispatcher.Invoke(new Action(()=>SetKimiVisible(!Prefs.KimiFloat,false))));
-            menu.Items.Add("显示 / 隐藏 Kimi API",null,(s,e)=>Dispatcher.Invoke(new Action(()=>SetKimiVisible(!Prefs.KimiApiFloat,true))));
-            menu.Items.Add("显示 / 隐藏 OpenAI API",null,(s,e)=>Dispatcher.Invoke(new Action(()=>Main.OpenAiSwitch.IsChecked=!Prefs.OpenAi)));
-            menu.Items.Add("检查更新",null,(s,e)=>Dispatcher.Invoke(new Action(async()=>{ShowControl();Main.OpenSettings("关于软件");await CheckUpdates(true);})));
-            menu.Items.Add("刷新用量",null,(s,e)=>Dispatcher.Invoke(new Action(async()=>await RefreshAll(true))));
-            menu.Items.Add(new Forms.ToolStripSeparator());menu.Items.Add("退出",null,(s,e)=>Dispatcher.Invoke(new Action(Quit)));
-            tray=new Forms.NotifyIcon {Text="Token Monitor · ChatGPT / DeepSeek / Kimi / OpenAI",Icon=new System.Drawing.Icon(Path.Combine(Paths.Root,"TokenMonitor.ico")),Visible=true,ContextMenuStrip=menu};
-            tray.DoubleClick+=(s,e)=>Dispatcher.Invoke(new Action(ShowControl));
-        }
+        internal void QueueSave() {if(smoke||quitting||saveTimer==null)return;saveTimer.Stop();saveTimer.Start();}
         public void ShowControl() {Main.Show();Main.WindowState=WindowState.Normal;Main.Activate();}
         public void SetGpt(bool show) {Prefs.Gpt=show;if(show){Prefs.MonitorGpt=true;if(Prefs.OrbMode)Orb.Show();else Gpt.Show();RefreshGpt(true);}else {Gpt.Hide();Orb.Hide();}Save();UpdateLabels();}
         public void SetOrbMode(bool compact) {
@@ -296,10 +254,10 @@ namespace TokenMonitor {
             catch(Exception e) {DeepError=ErrorMessage(e,false);deepFailures++;nextDeep=DateTimeOffset.UtcNow.AddSeconds(Backoff(e,deepFailures,Prefs.Interval));var p=e as ProviderException;if(p!=null&&p.Cooldown>0)deepCooldown=nextDeep;}
             finally {if(requestedSource!=Prefs.DeepSource){DeepData=null;DeepError=null;ResetDeepCooldown();}deepBusy=false;if(!quitting){Deep.Render(DeepData,DeepError,false);UpdateLabels();}}
         }
-        public void ShowAlertExample() {if(tray!=null)tray.ShowBalloonTip(6000,"Token Monitor 提醒示例","ChatGPT 5 小时额度剩余 18%（示例数据）",System.Windows.Forms.ToolTipIcon.Warning);}
+        public void ShowAlertExample() {if(!smoke)tray.ShowWarning("Token Monitor 提醒示例","ChatGPT 5 小时额度剩余 18%（示例数据）");}
         void NotifyAlert(string key,int level,string title,string message) {
             bool changed=alertTracker.Changed(key,level);
-            if(changed&&Prefs.AlertNotifications&&tray!=null&&!smoke)tray.ShowBalloonTip(6000,title,message,System.Windows.Forms.ToolTipIcon.Warning);
+            if(changed&&Prefs.AlertNotifications&&!smoke)tray.ShowWarning(title,message);
         }
         void RefreshAlerts() {
             if(GptError==null&&GptData!=null){var group=GptData.Groups.FirstOrDefault(x=>x.Id=="codex");bool low=false;
@@ -332,14 +290,7 @@ namespace TokenMonitor {
         }
         public void Save() {
             if(smoke||quitting||Main==null||Gpt==null||Deep==null||OpenAi==null)return;
-            Prefs.KimiX=KimiWindow.Left;Prefs.KimiY=KimiWindow.Top;Prefs.KimiWidth=KimiWindow.Width;
-            Prefs.KimiApiX=KimiApiWindow.Left;Prefs.KimiApiY=KimiApiWindow.Top;Prefs.KimiApiWidth=KimiApiWindow.Width;
-            Prefs.KimiOrbX=KimiOrb.Left;Prefs.KimiOrbY=KimiOrb.Top;
-            Prefs.OrbX=Orb.Left;Prefs.OrbY=Orb.Top;
-            Prefs.MainX=Main.WindowState==WindowState.Normal?Main.Left:Main.RestoreBounds.Left;Prefs.MainY=Main.WindowState==WindowState.Normal?Main.Top:Main.RestoreBounds.Top;Prefs.GptX=Gpt.Left;Prefs.GptY=Gpt.Top;Prefs.DeepX=Deep.Left;Prefs.DeepY=Deep.Top;
-            Prefs.GptWidth=Gpt.Width;Prefs.GptHeight=Gpt.Height;Prefs.GptAutoHeight=Gpt.AutoHeight;
-            Prefs.DeepWidth=Deep.Width;Prefs.DeepHeight=Deep.Height;Prefs.DeepAutoHeight=Deep.AutoHeight;
-            Prefs.OpenAiX=OpenAi.Left;Prefs.OpenAiY=OpenAi.Top;Prefs.OpenAiWidth=OpenAi.Width;Prefs.OpenAiHeight=OpenAi.Height;Prefs.OpenAiAutoHeight=OpenAi.AutoHeight;
+            WindowCoordinator.CaptureGeometry(this);
             try {Prefs.Save();}catch(Exception e) {LocalStorage.Notice=LocalStorage.Explain(e,"保存窗口配置");Main.Subtitle.Text="配置保存失败，请打开设置查看";}
         }
         public async Task ChangeDataDirectory(string destination) {
@@ -349,14 +300,14 @@ namespace TokenMonitor {
                 while(gptBusy||deepBusy||openAiBusy) {if(quitting)throw new OperationCanceledException();await Task.Delay(100);}
                 if(quitting)throw new OperationCanceledException();
                 Save();StorageLocation.Relocate(destination,Prefs);
-                Main.Subtitle.Text="用量，随时可见  ·  v4.1.1";
+                Main.Subtitle.Text="用量，随时可见  ·  v"+AppInfo.DisplayVersion;
             } finally {changingStorage=false;}
         }
         public void Quit() {
             if(quitting)return;Save();quitting=true;
             if(updateTimer!=null)updateTimer.Stop();updates.Dispose();
             if(timer!=null)timer.Stop();if(saveTimer!=null)saveTimer.Stop();if(!smoke)SystemEvents.UserPreferenceChanged-=SystemAppearanceChanged;
-            if(tray!=null){tray.Visible=false;tray.Dispose();}
+            tray.Dispose();
             KimiWindow.Exiting=KimiApiWindow.Exiting=KimiOrb.Exiting=Orb.Exiting=true;codex.Dispose();deep.Dispose();openAi.Dispose();Main.Exiting=Gpt.Exiting=Deep.Exiting=OpenAi.Exiting=true;Shutdown();
         }
         async Task RunSmoke() {
@@ -396,15 +347,15 @@ namespace TokenMonitor {
             }
             if(offline) {
                 checks["updates_disabled_in_offline_tests"]=updateTimer==null;
-                Main.RenderUpdate(null,"当前已是最新版本 v4.1.1");
+                Main.RenderUpdate(null,"当前已是最新版本 v4.1.2");
                 checks["updates_latest_state"]=Main.UpdateStatus.Text.Contains("最新版本")&&Main.DownloadUpdate.Content.ToString()=="发布页 ↗";
-                var demo=UpdateClient.Parse(UpdateTests.Release("v4.1.1"));
+                var demo=UpdateClient.Parse(UpdateTests.Release("v4.1.2"));
                 Main.RenderUpdate(demo,null);await Dispatcher.InvokeAsync(()=>{},DispatcherPriority.ApplicationIdle);
-                checks["updates_available_state"]=Main.UpdateStatus.Text.Contains("v4.1.1")&&Main.DownloadUpdate.Content.ToString()=="下载更新 ↗";
+                checks["updates_available_state"]=Main.UpdateStatus.Text.Contains("v4.1.2")&&Main.DownloadUpdate.Content.ToString()=="下载更新 ↗";
                 checks["updates_available_fits"]=Main.Scroll.ExtentHeight<=Main.Scroll.ViewportHeight+0.5;
                 UI.SaveImage(Main,Path.Combine(smokeFolder,"update-available.png"));
                 Main.RenderUpdate(demo,"无法检查更新，可稍后重试或打开发布页。");
-                checks["updates_failure_preserves_notice"]=Main.UpdateStatus.Text.Contains("v4.1.1")&&Main.DownloadUpdate.Content.ToString()=="下载更新 ↗";
+                checks["updates_failure_preserves_notice"]=Main.UpdateStatus.Text.Contains("v4.1.2")&&Main.DownloadUpdate.Content.ToString()=="下载更新 ↗";
                 Main.RenderUpdate(null,"检查更新超时，可稍后重试或打开发布页。");
                 checks["updates_failure_is_not_latest"]=!Main.UpdateStatus.Text.Contains("最新版本");
                 Main.RenderUpdate(null,"启动时及每 6 小时自动检查更新");

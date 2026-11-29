@@ -11,6 +11,15 @@ namespace TokenMonitor {
         public static int Run(string report) {
             var passed=new List<string>();var failed=new List<string>();
             Action<string,Action> check=(name,body)=>{try{body();passed.Add(name);}catch(Exception e){failed.Add(name+": "+e.Message);}};
+            check("Legacy DPAPI entropy formats remain readable",()=>{
+                foreach(string purpose in new[]{"TokenMonitor.DeepSeek.v1","TokenMonitor.OpenAI.v2",null}) {
+                    byte[] data=System.Text.Encoding.UTF8.GetBytes("legacy-test-data");
+                    byte[] entropy=purpose==null?null:System.Text.Encoding.UTF8.GetBytes(purpose);
+                    byte[] cipher=System.Security.Cryptography.ProtectedData.Protect(data,entropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                    var store=new DpapiStore(()=>"unused",purpose);Assert(store.DecodeText(cipher)=="legacy-test-data");
+                }
+            });
+            check("Version and user agent match assembly",()=>{Assert(AppInfo.DisplayVersion=="4.1.2"&&AppInfo.UserAgent=="TokenMonitor/4.1.2");});
             check("GPT uses server windows and remaining percentages",()=>{
                 var s=GptSnapshot.Parse(Json.Read("{\"rateLimits\":{\"primary\":{\"usedPercent\":28,\"windowDurationMins\":300,\"resetsAt\":1791360748},\"secondary\":{\"usedPercent\":61,\"windowDurationMins\":10080}}}"));
                 Assert(s.Groups[0].Windows[0].Remaining==72&&s.Groups[0].Windows[1].Remaining==39);

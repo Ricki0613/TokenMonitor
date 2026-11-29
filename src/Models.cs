@@ -172,22 +172,50 @@ namespace TokenMonitor {
             } finally {try {if(File.Exists(temp))File.Delete(temp);}catch {}}
         }
     }
+    public static class AppInfo {
+        public static readonly Version Version = typeof(AppInfo).Assembly.GetName().Version ?? new Version(4,1,1,0);
+        public static readonly string DisplayVersion = Version.ToString(3);
+        public static readonly string UserAgent = "TokenMonitor/" + DisplayVersion;
+    }
+    public sealed class DpapiStore {
+        readonly Func<string> pathAccessor;
+        readonly byte[] entropy;
+        public DpapiStore(Func<string> pathAccessor, string entropyPurpose) {
+            this.pathAccessor=pathAccessor;
+            this.entropy=string.IsNullOrEmpty(entropyPurpose)?null:Encoding.UTF8.GetBytes(entropyPurpose);
+        }
+        public string FilePath { get { return pathAccessor(); } }
+        public bool Exists { get { return File.Exists(FilePath); } }
+        public void WriteText(string secret) {
+            byte[] plain=Encoding.UTF8.GetBytes(secret);
+            try {
+                Directory.CreateDirectory(Paths.Data);
+                Atomic.Write(FilePath, ProtectedData.Protect(plain, entropy, DataProtectionScope.CurrentUser));
+            } finally { Array.Clear(plain, 0, plain.Length); }
+        }
+        public string ReadText() {
+            return DecodeText(File.ReadAllBytes(FilePath));
+        }
+        public string DecodeText(byte[] encrypted) {
+            byte[] plain=ProtectedData.Unprotect(encrypted, entropy, DataProtectionScope.CurrentUser);
+            try {
+                if(plain.Length==0) throw new CryptographicException();
+                return Encoding.UTF8.GetString(plain);
+            } finally { Array.Clear(plain, 0, plain.Length); }
+        }
+    }
     public static class SecretStore {
-        static readonly byte[] Entropy=Encoding.UTF8.GetBytes("TokenMonitor.DeepSeek.v1");
+        static readonly DpapiStore Store = new DpapiStore(()=>Paths.Key, "TokenMonitor.DeepSeek.v1");
         public static void Save(string key) {
             if(string.IsNullOrWhiteSpace(key)||!key.Trim().StartsWith("sk-")||key.Trim().Length<16) throw new ArgumentException("请输入有效的 DeepSeek API Key");
-            byte[] plain=Encoding.UTF8.GetBytes(key.Trim());
-            try { Directory.CreateDirectory(Paths.Data);Atomic.Write(Paths.Key,ProtectedData.Protect(plain,Entropy,DataProtectionScope.CurrentUser)); }
-            finally { Array.Clear(plain,0,plain.Length); }
+            Store.WriteText(key.Trim());
         }
         public static string Read() {
-            if(!File.Exists(Paths.Key)) throw new InvalidOperationException("请先在设置中填写 DeepSeek API Key");
-            byte[] plain=ProtectedData.Unprotect(File.ReadAllBytes(Paths.Key),Entropy,DataProtectionScope.CurrentUser);
-            try { return Encoding.UTF8.GetString(plain); } finally { Array.Clear(plain,0,plain.Length); }
+            if(!Store.Exists) throw new InvalidOperationException("请先在设置中填写 DeepSeek API Key");
+            return Store.ReadText();
         }
         internal static void ValidateEncrypted(byte[] encrypted) {
-            byte[] plain=ProtectedData.Unprotect(encrypted,Entropy,DataProtectionScope.CurrentUser);
-            try {if(plain.Length==0)throw new CryptographicException();}finally {Array.Clear(plain,0,plain.Length);}
+            Store.DecodeText(encrypted);
         }
     }
 }
