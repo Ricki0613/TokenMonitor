@@ -1,7 +1,7 @@
 ﻿param([string]$OutputPath)
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-if (-not $OutputPath) { $OutputPath = Join-Path $repoRoot 'assets\readme-hero.png' }
+if (-not $OutputPath) { $OutputPath = Join-Path $repoRoot 'assets\readme-hero-v4.1.2.png' }
 
 Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase,System.Xaml,System.Net.Http,System.Windows.Forms,System.Drawing
 $assembly = [Reflection.Assembly]::LoadFrom((Join-Path $repoRoot 'build\TokenMonitor.exe'))
@@ -91,20 +91,33 @@ $renderKimiMethod = $assembly.GetType('TokenMonitor.OrbView').GetMethod('RenderK
 $renderKimiMethod.Invoke($orbKimi, @($kimiQuota, $null))
 $orbKimiBmp = Render-ToBitmap $orbKimi.Content 108 108; $orbKimi.Exiting=$true
 
+function Render-Fitted($view) {
+ $view.ShowActivated=$false; $view.ShowInTaskbar=$false; $view.Left=-20000; $view.Top=-20000; $view.Show()
+ $view.FitToContent()
+ $view.Measure([Windows.Size]::new($view.Width,$view.Height))
+ $view.Arrange([Windows.Rect]::new(0,0,$view.Width,$view.Height))
+ $view.UpdateLayout()
+ $view.FitHeight()
+ $view.Measure([Windows.Size]::new($view.Width,$view.Height))
+ $view.Arrange([Windows.Rect]::new(0,0,$view.Width,$view.Height))
+ $view.UpdateLayout()
+ return Render-ToBitmap $view.Surface ($view.Width-$view.Surface.Margin.Left-$view.Surface.Margin.Right) ($view.Height-$view.Surface.Margin.Top-$view.Surface.Margin.Bottom)
+}
+
 # Compact windows (light)
 [TokenMonitor.Appearance]::Apply('light')
 # CompactView.Render takes (object snapshot, string error, bool busy); internal types passed as object work fine
 $cGpt=[TokenMonitor.CompactView]::new('ChatGPT',0,{},{}); $cGpt.Render($app.GptData,$null,$false)
-$cGptBmp=Render-ToBitmap $cGpt.Surface 350 185; $cGpt.Exiting=$true
+$cGptBmp=Render-Fitted $cGpt; $cGpt.Exiting=$true
 $cDeep=[TokenMonitor.CompactView]::new('DeepSeek',1,{},{}); $cDeep.Render($app.DeepData,$null,$false)
-$cDeepBmp=Render-ToBitmap $cDeep.Surface 350 125; $cDeep.Exiting=$true
+$cDeepBmp=Render-Fitted $cDeep; $cDeep.Exiting=$true
 $cOAI=[TokenMonitor.CompactView]::new('OpenAI API',2,{},{}); $cOAI.Render($app.OpenAiData,$null,$false)
-$cOAIBmp=Render-ToBitmap $cOAI.Surface 350 160; $cOAI.Exiting=$true
+$cOAIBmp=Render-Fitted $cOAI; $cOAI.Exiting=$true
 $renderKimiCard = $assembly.GetType('TokenMonitor.CompactView').GetMethod('Render', [Reflection.BindingFlags]'Public,Instance')
 $cKimi=[TokenMonitor.CompactView]::new('Kimi 订阅',3,{},{}); $renderKimiCard.Invoke($cKimi,@($kimiQuota,$null,$false))
-$cKimiBmp=Render-ToBitmap $cKimi.Surface 350 120; $cKimi.Exiting=$true
+$cKimiBmp=Render-Fitted $cKimi; $cKimi.Exiting=$true
 $cKimiApi=[TokenMonitor.CompactView]::new('Kimi API',4,{},{}); $renderKimiCard.Invoke($cKimiApi,@($kimiBal,$null,$false))
-$cKimiApiBmp=Render-ToBitmap $cKimiApi.Surface 350 110; $cKimiApi.Exiting=$true
+$cKimiApiBmp=Render-Fitted $cKimiApi; $cKimiApi.Exiting=$true
 
 # Brand mark
 $brandMark=[TokenMonitor.Brand]::Mark(96)
@@ -162,12 +175,21 @@ foreach($chip in $chips){
 # ── RIGHT-TOP PANEL: 独立浮窗 ────────────────────────────────────────────────
 Draw-RoundRect $dc 778 102 378 428 20 $cardFill $cardStroke 1.0
 Draw-Text $dc 'DESKTOP WIDGETS  ·  独立置顶浮窗' 800 120 11 '#475569' ([Windows.FontWeights]::SemiBold) | Out-Null
-Draw-ClippedImage $dc $cGptBmp     800 148 174  95 9
-Draw-ClippedImage $dc $cDeepBmp    984 148 162  65 9
-Draw-ClippedImage $dc $cKimiBmp    984 221 162  62 9
-Draw-ClippedImage $dc $cKimiApiBmp 800 251 162  58 9
-Draw-ClippedImage $dc $cOAIBmp     800 317 346 165 10
-Draw-Text $dc '支持拖动 · 透明调节 · 字号自适应 · 大小自动贴合内容' 800 492 10.5 '#64748B' | Out-Null
+# Preserve each fitted window's aspect ratio; never stretch the captured UI.
+$widgetWidth=162.0
+$gptH=$widgetWidth*$cGptBmp.PixelHeight/$cGptBmp.PixelWidth
+$deepH=$widgetWidth*$cDeepBmp.PixelHeight/$cDeepBmp.PixelWidth
+$kimiH=$widgetWidth*$cKimiBmp.PixelHeight/$cKimiBmp.PixelWidth
+$apiH=$widgetWidth*$cKimiApiBmp.PixelHeight/$cKimiApiBmp.PixelWidth
+$oaiH=$widgetWidth*$cOAIBmp.PixelHeight/$cOAIBmp.PixelWidth
+Draw-ClippedImage $dc $cGptBmp 800 150 $widgetWidth $gptH 9
+Draw-ClippedImage $dc $cDeepBmp 984 150 $widgetWidth $deepH 9
+Draw-ClippedImage $dc $cKimiBmp 984 (164+$deepH) $widgetWidth $kimiH 9
+Draw-ClippedImage $dc $cKimiApiBmp 800 (164+$gptH) $widgetWidth $apiH 9
+Draw-ClippedImage $dc $cOAIBmp 984 (178+$deepH+$kimiH) $widgetWidth $oaiH 9
+Draw-Text $dc '紧凑显示，随内容自动贴合' 800 443 15 '#334155' ([Windows.FontWeights]::SemiBold) | Out-Null
+Draw-Text $dc '独立开关 · 自由拖动 · 透明度调节' 800 477 11 '#64748B' | Out-Null
+Draw-Text $dc '三档字号 · 双击切换悬浮球' 800 500 11 '#64748B' | Out-Null
 
 # ── RIGHT-BOTTOM PANEL: Quota Orbs (dark) ────────────────────────────────────
 $darkPanelFill=[Windows.Media.LinearGradientBrush]::new()
